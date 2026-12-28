@@ -1,0 +1,346 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="robots" content="noindex">
+<meta name="theme-color" content="#111114">
+<title>Projet 104 · Événements</title>
+<style>
+:root{--bg:#111114;--card:#1c1c22;--line:#2e2e37;--txt:#f2f2f4;--mut:#9a9aa6;--acc:#d7ff4f;--bad:#ff6b6b}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--txt);font:16px/1.4 system-ui,-apple-system,sans-serif;padding-bottom:40px}
+#app{max-width:640px;margin:auto;padding:0 14px}
+h1{font-size:22px;margin:16px 0 4px}h2{font-size:13px;text-transform:uppercase;letter-spacing:.08em;color:var(--mut);margin:22px 0 8px}
+button,input,select,textarea{font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px 12px;min-height:44px}
+input,select,textarea{width:100%;min-width:0}textarea{min-height:90px}
+button{cursor:pointer}button.p{background:var(--acc);color:#111;border-color:var(--acc);font-weight:600}
+button.d{color:var(--bad)}button.l{background:none;border:0;padding:6px 8px;color:var(--mut)}
+input[type=checkbox]{width:24px;height:24px;min-height:0;flex:none;accent-color:var(--acc)}
+.row{display:flex;gap:8px;align-items:center}.row>.g{flex:1;min-width:0}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:10px 12px;margin-bottom:8px}
+.tap{cursor:pointer;overflow-wrap:anywhere}
+.mut{color:var(--mut);font-size:14px}.bad{color:var(--bad)}
+.done{text-decoration:line-through;color:var(--mut)}
+.tabs{display:grid;grid-auto-flow:column;gap:6px;margin:12px 0}.tabs button.on{border-color:var(--acc);color:var(--acc)}
+.bloc.art{border-left:4px solid var(--acc)}.bloc.tache{border-style:dashed}.bloc.over{border-color:var(--bad)}
+.h{touch-action:none;cursor:grab;color:var(--mut);padding:8px 6px;font-size:20px;user-select:none;-webkit-user-select:none}
+.ghost{opacity:.35}
+.tag{display:inline-block;font-size:12px;border:1px solid var(--line);border-radius:20px;padding:0 8px;margin-right:4px}
+#sheet{position:fixed;inset:0;background:#000a;display:none;align-items:flex-end;justify-content:center;z-index:5}
+#sheet>div{background:var(--bg);border-top:1px solid var(--line);border-radius:18px 18px 0 0;width:100%;max-width:640px;max-height:90dvh;overflow:auto;padding:14px 14px 30px}
+label{display:block;font-size:13px;color:var(--mut);margin:10px 0 4px}
+label.row{color:var(--txt)}
+#toast{position:fixed;left:14px;right:14px;bottom:16px;margin:auto;max-width:600px;background:#fff;color:#111;border-radius:10px;padding:12px;display:none;z-index:9}
+</style>
+</head>
+<body>
+<div id="app"><p class="mut">Chargement…</p></div>
+<div id="sheet"><div></div></div>
+<div id="toast" role="status"></div>
+<script src="https://cdn.jsdelivr.net/npm/sortablejs@1.15.7/Sortable.min.js"></script>
+<script type="module">
+import {initializeApp} from "https://www.gstatic.com/firebasejs/13.5.1/firebase-app.js";
+import {getAuth,GoogleAuthProvider,signInWithPopup,signOut,onAuthStateChanged} from "https://www.gstatic.com/firebasejs/13.5.1/firebase-auth.js";
+import {getDatabase,ref,onValue,update,push,child} from "https://www.gstatic.com/firebasejs/13.5.1/firebase-database.js";
+
+/* ▼▼▼ COLLE ICI TA CONFIGURATION FIREBASE ▼▼▼ */
+const firebaseConfig = {
+  apiKey: "A_REMPLACER",
+  authDomain: "A_REMPLACER",
+  databaseURL: "A_REMPLACER",
+  projectId: "A_REMPLACER",
+  appId: "A_REMPLACER"
+};
+/* ▲▲▲ FIN DE LA CONFIGURATION ▲▲▲ */
+
+const LIEU="104 rue de Stalingrad, Montreuil";
+const $=s=>document.querySelector(s), app=$('#app'), sheet=$('#sheet'), box=sheet.firstElementChild;
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const cle=m=>m.trim().toLowerCase().replaceAll('.',',');
+const mail=k=>k.replaceAll(',','.');
+
+if(firebaseConfig.apiKey==='A_REMPLACER'){app.innerHTML='<h1>Configuration manquante</h1><p>Colle ta configuration Firebase dans index.html.</p>';throw new Error('config');}
+const fb=initializeApp(firebaseConfig), auth=getAuth(fb), db=getDatabase(fb);
+
+let user=null, moi='', createur=false, metas={}, pid=null, P=null, tab='planning', filtre='a', globOpen=false, liste='avenir';
+let subs=[], metaSubs={}, pSub=null, drag=false, sheetState=null, sortable=null;
+
+function toast(t){const e=$('#toast');e.textContent=t;e.style.display='block';clearTimeout(toast.t);toast.t=setTimeout(()=>e.style.display='none',4000);}
+const ecrire=(obj)=>update(ref(db),obj).then(()=>true,e=>{console.error(e);toast('Modification refusée : vérifie tes droits ou ta connexion.');return false;});
+const draft={get:k=>{try{return localStorage.getItem('d104:'+k)||''}catch{return''}},set:(k,v)=>{try{v?localStorage.setItem('d104:'+k,v):localStorage.removeItem('d104:'+k)}catch{}}};
+
+/* ---------- Connexion ---------- */
+onAuthStateChanged(auth,u=>{
+  subs.forEach(f=>f());subs=[];Object.values(metaSubs).forEach(f=>f());metaSubs={};if(pSub)pSub();pSub=null;
+  user=u;metas={};P=null;createur=false;fermer();
+  if(!u)return render();
+  moi=cle(u.email);
+  subs.push(onValue(ref(db,'createurs/'+moi),s=>{createur=s.exists()&&s.val()!==false;render()},()=>{}));
+  subs.push(onValue(ref(db,'userProjects/'+moi),s=>{
+    const ids=Object.keys(s.val()||{});
+    for(const id in metaSubs)if(!ids.includes(id)){metaSubs[id]();delete metaSubs[id];delete metas[id];}
+    for(const id of ids)if(!metaSubs[id])metaSubs[id]=onValue(ref(db,`projects/${id}/meta`),m=>{metas[id]=m.val();render()},()=>{delete metas[id];delete metaSubs[id];render()});
+    render();
+  },()=>toast('Lecture impossible : vérifie les règles Firebase.')));
+  route();
+});
+addEventListener('hashchange',route);
+function route(){
+  if(!user)return;
+  const id=location.hash.startsWith('#p/')?location.hash.slice(3):null;
+  if(id!==pid||!pSub){
+    if(pSub)pSub();pSub=null;pid=id;P=null;tab='planning';filtre='a';globOpen=false;fermer();
+    if(id)pSub=onValue(ref(db,'projects/'+id),s=>{P=s.val();if(!P){location.hash='';return}render();majSheet()},
+      ()=>{pSub=null;toast("Tu n'as pas (ou plus) accès à cet événement.");location.hash='';});
+  }
+  render();
+}
+
+/* ---------- Données ---------- */
+const role=()=>P?.members?.[moi];
+const peut=()=>role()==='proprietaire'||role()==='editeur';
+const artistes=()=>Object.entries(P.artistes||{}).map(([id,v])=>({id,type:'art',...v}));
+const todos=()=>Object.entries(P.todos||{}).map(([id,v])=>({id,...v}));
+const blocs=()=>[...artistes(),...todos().filter(t=>t.planning).map(t=>({...t,type:'tache'}))].sort((a,b)=>(a.ordre||0)-(b.ordre||0)||a.id.localeCompare(b.id));
+const chrono=b=>Number.isFinite(b.debut)&&Number.isFinite(b.fin);
+const chemin=b=>`projects/${pid}/${b.type==='art'?'artistes':'todos'}/${b.id}`;
+const hm=m=>String(Math.floor(m/60)%24).padStart(2,'0')+':'+String(m%60).padStart(2,'0');
+const horaire=b=>`${hm(b.debut)} – ${hm(b.fin)}${b.debut>=1440?' (+1)':''}`;
+function chevauchements(l){
+  const t=l.filter(chrono), ids=new Set(), paires=[];
+  t.forEach((a,i)=>t.slice(i+1).forEach(b=>{if(a.debut<b.fin&&b.debut<a.fin){ids.add(a.id);ids.add(b.id);paires.push([a,b]);}}));
+  return{ids,paires};
+}
+/* Après un glisser-déposer : les durées suivent les blocs, l'heure de départ et les pauses restent en place. */
+function reorganiser(ids){
+  const avant=blocs(), par=Object.fromEntries(avant.map(b=>[b.id,b]));
+  const apres=ids.map(i=>par[i]).filter(Boolean);
+  const maj={};
+  apres.forEach((b,i)=>maj[chemin(b)+'/ordre']=i);
+  const a=avant.filter(chrono), n=apres.filter(chrono);
+  if(a.some((b,i)=>b.id!==n[i]?.id)){
+    const t=[...a].sort((x,y)=>x.debut-y.debut);
+    const pauses=t.slice(1).map((b,i)=>Math.max(0,b.debut-t[i].fin));
+    let h=t[0].debut;
+    n.forEach((b,i)=>{const d=b.fin-b.debut;maj[chemin(b)+'/debut']=h;maj[chemin(b)+'/fin']=h+d;h+=d+(pauses[i]||0);});
+  }
+  ecrire(maj);
+}
+/* Après saisie d'un horaire : replace le bloc à sa place chronologique. */
+function replacer(id){
+  const l=blocs(), b=l.find(x=>x.id===id); if(!b||!chrono(b))return;
+  const t=l.filter(chrono), i=t.indexOf(b);
+  if((i===0||t[i-1].debut<=b.debut)&&(i===t.length-1||b.debut<=t[i+1].debut))return;
+  const r=l.filter(x=>x!==b); let k=r.findIndex(x=>chrono(x)&&x.debut>b.debut);
+  if(k<0)k=r.length; r.splice(k,0,b);
+  ecrire(Object.fromEntries(r.map((x,j)=>[chemin(x)+'/ordre',j])));
+}
+const ordreFin=()=>blocs().reduce((m,b)=>Math.max(m,(b.ordre||0)+1),0);
+const newId=()=>push(child(ref(db),'ids')).key;
+function ajouter(type,nom,artisteId=''){
+  const id=newId(), m={};
+  if(type==='art')m[`projects/${pid}/artistes/${id}`]={nom,ordre:ordreFin()};
+  else{const t={texte:nom,fait:false,artisteId};if(type==='tache'){t.planning=true;t.ordre=ordreFin();}m[`projects/${pid}/todos/${id}`]=t;}
+  ecrire(m);
+}
+
+/* ---------- Affichage ---------- */
+const dateFr=d=>new Date(d+'T12:00').toLocaleDateString('fr-FR',{weekday:'long',day:'numeric',month:'long',year:'numeric'});
+const aujourdhui=()=>new Date(Date.now()-8*36e5).toLocaleDateString('sv-SE'); /* la nuit compte jusqu'à 8 h */
+function render(){
+  if(drag)return;
+  const f=document.activeElement, k=app.contains(f)?f.dataset?.k:null, pos=k?f.selectionStart:null, y=scrollY;
+  if(sortable){sortable.destroy();sortable=null;}
+  app.innerHTML=!user?vueLogin():!pid?vueListe():!P?'<p class="mut">Chargement…</p>':vueProjet();
+  app.querySelectorAll('[data-k]').forEach(e=>e.value=draft.get(e.dataset.k));
+  if(k){const e=app.querySelector(`[data-k="${k}"]`);if(e){e.focus();try{e.setSelectionRange(pos,pos)}catch{}}}
+  scrollTo(0,y);
+  const z=$('#blocs');
+  if(z&&peut()&&window.Sortable)sortable=Sortable.create(z,{handle:'.h',animation:150,ghostClass:'ghost',forceFallback:true,
+    onStart:()=>drag=true,onEnd:()=>{drag=false;reorganiser([...z.children].map(e=>e.dataset.id));render();}});
+}
+function vueLogin(){
+  const integre=/Instagram|FBAN|FBAV|Messenger|WhatsApp|Line\/|; wv\)/.test(navigator.userAgent);
+  return `<h1>Projet 104</h1><p class="mut">Gestion des événements</p>${integre?'<p class="card bad">La connexion Google ne fonctionne pas dans ce navigateur intégré. Ouvre le lien dans Safari ou Chrome.</p>':''}<button class="p" data-a="login">Se connecter avec Google</button>`;
+}
+function vueListe(){
+  const auj=aujourdhui();
+  const l=Object.entries(metas).filter(([,m])=>m&&(liste==='archives'?m.archive:!m.archive&&(liste==='avenir'?m.date>=auj:m.date<auj)))
+    .sort((a,b)=>liste==='avenir'?a[1].date.localeCompare(b[1].date):b[1].date.localeCompare(a[1].date));
+  return `<div class="row"><h1 class="g">Événements</h1><button class="l" data-a="logout">Déconnexion</button></div>
+  <div class="mut">${esc(user.email)}</div>
+  <div class="tabs">${[['avenir','À venir'],['passes','Passés'],['archives','Archivés']].map(([v,n])=>`<button class="${liste===v?'on':''}" data-a="liste" data-v="${v}">${n}</button>`).join('')}</div>
+  ${createur?'<p><button class="p" data-a="nouveau">+ Nouvel événement</button></p>':''}
+  ${l.map(([id,m])=>`<a class="card tap" style="display:block;color:inherit;text-decoration:none" href="#p/${esc(id)}"><strong>${esc(m.nom)}</strong><div class="mut">${esc(dateFr(m.date))}<br>${esc(m.lieu)}</div></a>`).join('')||'<p class="mut">Aucun événement ici.</p>'}`;
+}
+function ligneTodo(t,ctx){
+  const retard=!t.fait&&t.echeance&&t.echeance<aujourdhui();
+  return `<div class="row card"><input type="checkbox" data-a="coche" data-id="${t.id}" ${t.fait?'checked':''} ${peut()?'':'disabled'} aria-label="Fait">
+  <div class="g tap" data-a="todo" data-id="${t.id}"><span class="${t.fait?'done':''}">${esc(t.texte)}</span>
+  <div class="mut">${ctx?`<span class="tag">${esc(ctx)}</span>`:''}${t.responsable?'👤 '+esc(t.responsable)+' ':''}${t.echeance?`<span class="${retard?'bad':''}">📅 ${esc(t.echeance.split('-').reverse().join('/'))}</span>`:''}</div></div></div>`;
+}
+const ajoutRapide=(k,type,ph,aid='')=>peut()?`<form class="row" data-f="ajout" data-type="${type}" data-aid="${aid}"><input class="g" data-k="${k}" placeholder="${ph}" maxlength="${type==='art'?120:500}" enterkeyhint="done"><button class="p" aria-label="Ajouter">+</button></form>`:'';
+function vueProjet(){
+  const m=P.meta, glob=todos().filter(t=>!t.planning&&!t.artisteId), reste=glob.filter(t=>!t.fait).length;
+  const tabs=[['planning','Planning'],['afaire','À faire'],['acces','Accès']];
+  return `<p><a href="#" class="mut">‹ Événements</a></p>
+  <div class="card"><div class="row"><h1 class="g" style="margin:0">${esc(m.nom)}</h1>${peut()?'<button class="l" data-a="meta">Modifier</button>':''}</div>
+  <div class="mut">${esc(dateFr(m.date))}<br>${esc(m.lieu)}${m.archive?' · <b>archivé</b>':''}${role()==='lecteur'?' · lecture seule':''}</div>
+  <p style="margin:10px 0 0"><button style="width:100%" data-a="glob">${globOpen?'▾':'▸'} To-do de l'événement (${reste})</button></p>
+  ${globOpen?`<div style="margin-top:8px">${glob.map(t=>ligneTodo(t)).join('')}${ajoutRapide(pid+':glob','todo','Nouvelle to-do')}</div>`:''}</div>
+  <div class="tabs">${tabs.map(([v,n])=>`<button class="${tab===v?'on':''}" data-a="tab" data-v="${v}">${n}</button>`).join('')}</div>
+  ${tab==='planning'?vuePlanning():tab==='afaire'?vueAFaire():vueAcces()}`;
+}
+function vuePlanning(){
+  const l=blocs(), {ids,paires}=chevauchements(l), sans=artistes().filter(a=>!chrono(a)).length, ts=todos();
+  return `${paires.map(([a,b])=>`<div class="card bad">⚠️ Chevauchement : ${esc(a.nom||a.texte)} et ${esc(b.nom||b.texte)}</div>`).join('')}
+  ${sans?`<p class="mut">${sans} artiste(s) sans créneau</p>`:''}
+  <div id="blocs">${l.map(b=>{
+    const n=ts.filter(t=>t.artisteId===b.id&&!t.fait).length;
+    const t=chrono(b)?horaire(b):b.type==='art'?'Sans créneau':'';
+    return `<div class="card row bloc ${b.type} ${ids.has(b.id)?'over':''}" data-id="${b.id}">
+    ${peut()?'<span class="h" aria-label="Déplacer">☰</span>':''}
+    ${b.type==='tache'?`<input type="checkbox" data-a="coche" data-id="${b.id}" ${b.fait?'checked':''} ${peut()?'':'disabled'} aria-label="Fait">`:''}
+    <div class="g tap" data-a="${b.type==='art'?'artiste':'todo'}" data-id="${b.id}">
+    ${t?`<div class="mut">${t}</div>`:''}<span class="${b.fait?'done':''}">${b.type==='art'?`<strong>${esc(b.nom)}</strong>`:esc(b.texte)}</span></div>
+    ${n?`<span class="tag">${n} à faire</span>`:''}</div>`}).join('')}</div>
+  ${l.length?'':'<p class="mut">Ajoute un premier artiste ou une tâche.</p>'}
+  ${peut()?`<h2>Ajouter un artiste</h2>${ajoutRapide(pid+':art','art','Nom de l’artiste')}<h2>Ajouter une tâche au planning</h2>${ajoutRapide(pid+':tache','tache','Ex. changement de plateau')}`:''}`;
+}
+function vueAFaire(){
+  const ts=todos().filter(t=>filtre==='a'?!t.fait:t.fait), arts=blocs().filter(b=>b.type==='art');
+  const groupes=[["Événement",ts.filter(t=>!t.planning&&!t.artisteId)],["Planning",ts.filter(t=>t.planning).sort((a,b)=>a.ordre-b.ordre)],...arts.map(a=>[a.nom,ts.filter(t=>t.artisteId===a.id)])];
+  return `<div class="tabs"><button class="${filtre==='a'?'on':''}" data-a="filtre" data-v="a">Reste à faire</button><button class="${filtre==='f'?'on':''}" data-a="filtre" data-v="f">Faites</button></div>
+  ${groupes.filter(g=>g[1].length).map(([n,l])=>`<h2>${esc(n)}</h2>${l.map(t=>ligneTodo(t)).join('')}`).join('')||`<p class="mut">${filtre==='a'?'Plus rien à faire 🎉':'Rien de coché pour le moment.'}</p>`}`;
+}
+function vueAcces(){
+  const own=role()==='proprietaire';
+  return `<p><button data-a="copier">Copier le lien de l'événement</button></p>
+  ${Object.entries(P.members||{}).map(([k,r])=>`<div class="card"><div style="overflow-wrap:anywhere">${esc(mail(k))}${k===moi?' (toi)':''}</div>
+  ${own&&r!=='proprietaire'?`<div class="row"><select class="g" data-a="role" data-id="${esc(k)}"><option value="editeur" ${r==='editeur'?'selected':''}>Éditeur</option><option value="lecteur" ${r==='lecteur'?'selected':''}>Lecteur</option></select><button class="d" data-a="retirer" data-id="${esc(k)}">Retirer</button></div>`:`<div class="mut">${{proprietaire:'Propriétaire',editeur:'Éditeur',lecteur:'Lecteur'}[r]}</div>`}</div>`).join('')}
+  ${own?`<h2>Inviter</h2><form data-f="inviter"><input type="email" name="email" data-k="${pid}:invite" placeholder="adresse@gmail.com" required><div class="row" style="margin-top:8px"><select class="g" name="role"><option value="editeur">Éditeur</option><option value="lecteur">Lecteur</option></select><button class="p">Inviter</button></div></form><p class="mut">Aucun mail n'est envoyé : transmets le lien toi-même.</p>`:''}`;
+}
+
+/* ---------- Fiches (panneau du bas) ---------- */
+function fermer(){sheetState=null;sheet.style.display='none';box.innerHTML='';}
+const entete=t=>`<div class="row"><h2 class="g">${t}</h2><button class="l" data-a="fermer">Fermer</button></div>`;
+function ouvrir(type,id){
+  sheetState={type,id};sheet.style.display='flex';
+  if(type==='nouveau'||type==='meta'){
+    const m=type==='meta'?P.meta:{nom:draft.get('new:nom'),date:draft.get('new:date'),lieu:LIEU};
+    box.innerHTML=entete(type==='meta'?"Modifier l'événement":'Nouvel événement')+`<form data-f="${type}">
+    <label>Nom</label><input name="nom" value="${esc(m.nom)}" required maxlength="120">
+    <label>Date</label><input type="date" name="date" value="${esc(m.date)}" required>
+    <label>Lieu</label><input name="lieu" value="${esc(m.lieu)}" maxlength="200">
+    <p><button class="p" style="width:100%">Enregistrer</button></p></form>
+    ${type==='meta'&&role()==='proprietaire'?`<button class="d" data-a="archiver">${m.archive?'Désarchiver':'Archiver'}</button>`:''}`;
+    return;
+  }
+  const art=type==='artiste', x=art?P.artistes?.[id]:P.todos?.[id]; if(!x)return fermer();
+  const ro=peut()?'':'disabled', creneau=art||x.planning, ok=chrono(x);
+  const dk=`${pid}:${id}`; let d={};try{d=JSON.parse(draft.get(dk)||'{}')}catch{}
+  const v=n=>esc(d[n]??x[n]??'');
+  box.innerHTML=entete(art?'Artiste':'Tâche')+`<form data-f="fiche" data-draft="${esc(dk)}">
+  ${art?`<label>Nom</label><input name="nom" value="${v('nom')}" required maxlength="120" ${ro}>
+  <label>Contact</label><input name="contact" value="${v('contact')}" maxlength="200" ${ro}>
+  <label>Notes</label><textarea name="notes" maxlength="4000" ${ro}>${v('notes')}</textarea>`
+  :`<label>Tâche</label><input name="texte" value="${v('texte')}" required maxlength="500" ${ro}>
+  <label>Responsable</label><input name="responsable" list="resp" value="${v('responsable')}" maxlength="200" ${ro}><datalist id="resp">${Object.keys(P.members||{}).map(k=>`<option value="${esc(mail(k))}">`).join('')}</datalist>
+  <label>Échéance (facultative)</label><input type="date" name="echeance" value="${v('echeance')}" ${ro}>`}
+  ${creneau?`<div class="row"><div class="g"><label>Début</label><input type="time" name="h1" value="${d.h1??(ok?hm(x.debut):'')}" ${ro}></div><div class="g"><label>Fin</label><input type="time" name="h2" value="${d.h2??(ok?hm(x.fin):'')}" ${ro}></div></div>
+  <label class="row"><input type="checkbox" name="demain" ${(d.demain??(ok&&x.debut>=1440))?'checked':''} ${ro}> Commence après minuit (le lendemain)</label>`:''}
+  ${peut()?'<p><button class="p" style="width:100%">Enregistrer</button></p>':''}</form>
+  ${art?`<h2>To-do de l'artiste</h2><div id="sous"></div>${peut()?`<form class="row" data-f="ajout" data-type="todo" data-aid="${id}"><input class="g" name="t" placeholder="Nouvelle to-do" maxlength="500"><button class="p" aria-label="Ajouter">+</button></form>`:''}`:''}
+  ${peut()?`<p><button class="d" data-a="suppr">Supprimer ${art?"l'artiste":'la tâche'}</button></p>`:''}`;
+  majSheet();
+}
+/* Rafraîchit la to-do d'un artiste sans toucher au formulaire en cours de saisie. */
+function majSheet(){
+  if(!sheetState||!P)return;
+  const {type,id}=sheetState;
+  if(type==='artiste'){
+    if(!P.artistes?.[id])return fermer();
+    const z=$('#sous'); if(z)z.innerHTML=todos().filter(t=>t.artisteId===id).map(t=>ligneTodo(t)).join('')||'<p class="mut">Rien à faire.</p>';
+  }else if(type==='todo'&&!P.todos?.[id])fermer();
+}
+
+/* ---------- Actions ---------- */
+document.addEventListener('click',e=>{
+  if(e.target===sheet)return fermer();
+  const el=e.target.closest('[data-a]'); if(!el||el.tagName==='SELECT')return;
+  const {a,id,v}=el.dataset;
+  if(a==='login')signInWithPopup(auth,new GoogleAuthProvider()).catch(x=>toast('Connexion impossible ('+x.code+')'));
+  else if(a==='logout'){location.hash='';signOut(auth);}
+  else if(a==='liste'){liste=v;render();}
+  else if(a==='tab'){tab=v;render();}
+  else if(a==='filtre'){filtre=v;render();}
+  else if(a==='glob'){globOpen=!globOpen;render();}
+  else if(a==='nouveau'||a==='meta')ouvrir(a);
+  else if(a==='artiste'||a==='todo')ouvrir(a,id);
+  else if(a==='fermer')fermer();
+  else if(a==='coche')ecrire({[`projects/${pid}/todos/${id}/fait`]:el.checked});
+  else if(a==='archiver'){ecrire({[`projects/${pid}/meta/archive`]:!P.meta.archive});fermer();}
+  else if(a==='copier')navigator.clipboard.writeText(location.href).then(()=>toast('Lien copié'),()=>prompt('Copie ce lien',location.href));
+  else if(a==='retirer'){if(confirm('Retirer l’accès de '+mail(id)+' ?'))ecrire({[`projects/${pid}/members/${id}`]:null,[`userProjects/${id}/${pid}`]:null});}
+  else if(a==='suppr'){
+    const s=sheetState; if(!confirm('Supprimer définitivement ?'))return;
+    const m={};
+    if(s.type==='artiste'){m[`projects/${pid}/artistes/${s.id}`]=null;todos().filter(t=>t.artisteId===s.id).forEach(t=>m[`projects/${pid}/todos/${t.id}`]=null);}
+    else m[`projects/${pid}/todos/${s.id}`]=null;
+    draft.set(`${pid}:${s.id}`,'');fermer();ecrire(m);
+  }
+});
+document.addEventListener('change',e=>{
+  const el=e.target;
+  if(el.dataset.a==='role')ecrire({[`projects/${pid}/members/${el.dataset.id}`]:el.value});
+  if(el.name==='h1'&&el.value)el.form.demain.checked=el.value<'08:00';
+});
+document.addEventListener('input',e=>{
+  const el=e.target;
+  if(el.dataset.k)return draft.set(el.dataset.k,el.value);
+  const f=el.form; if(!f)return;
+  if(f.dataset.draft){const d={};for(const i of f.elements)if(i.name)d[i.name]=i.type==='checkbox'?i.checked:i.value;draft.set(f.dataset.draft,JSON.stringify(d));}
+  if(f.dataset.f==='nouveau'){draft.set('new:nom',f.elements.nom.value);draft.set('new:date',f.date.value);}
+});
+document.addEventListener('submit',e=>{
+  e.preventDefault();
+  const f=e.target, el=f.elements, type=f.dataset.f, val=n=>el.namedItem(n)?.value.trim()??'';
+  if(type==='ajout'){
+    const i=f.querySelector('input'), t=i.value.trim(); if(!t)return;
+    i.value=''; if(i.dataset.k)draft.set(i.dataset.k,'');
+    ajouter(f.dataset.type,t,f.dataset.aid);
+  }else if(type==='inviter'){
+    const m=val('email').toLowerCase();
+    if(/[#$\[\]\/]/.test(m))return toast('Adresse non prise en charge (caractère # $ [ ] /).');
+    const k=cle(m); if(k===moi)return toast('Tu es déjà propriétaire.');
+    draft.set(pid+':invite','');el.namedItem('email').value='';
+    ecrire({[`projects/${pid}/members/${k}`]:val('role'),[`userProjects/${k}/${pid}`]:true});
+  }else if(type==='nouveau'){
+    const id=newId(), nom=val('nom'); if(!nom)return;
+    draft.set('new:nom','');draft.set('new:date','');fermer();
+    ecrire({[`projects/${id}/meta`]:{nom,date:val('date'),lieu:val('lieu'),archive:false,proprietaire:moi,creeLe:Date.now()},
+      [`projects/${id}/members/${moi}`]:'proprietaire',[`userProjects/${moi}/${id}`]:true}).then(ok=>{if(ok)location.hash='p/'+id;});
+  }else if(type==='meta'){
+    const b=`projects/${pid}/meta/`; if(!val('nom'))return;
+    ecrire({[b+'nom']:val('nom'),[b+'date']:val('date'),[b+'lieu']:val('lieu')});fermer();
+  }else if(type==='fiche'&&peut()){
+    const s=sheetState, art=s.type==='artiste', base=`projects/${pid}/${art?'artistes':'todos'}/${s.id}/`, m={};
+    for(const n of art?['nom','contact','notes']:['texte','responsable','echeance'])m[base+n]=val(n);
+    if(!m[base+(art?'nom':'texte')])return toast('Le nom est obligatoire.');
+    if(el.namedItem('h1')){
+      const h1=val('h1'),h2=val('h2');
+      if(!h1!==!h2)return toast('Indique le début ET la fin (ou aucun des deux).');
+      if(h1&&h1===h2)return toast('La fin doit être différente du début.');
+      const min=h=>+h.slice(0,2)*60+ +h.slice(3);
+      let d=null,fin=null;
+      if(h1){d=min(h1)+(el.namedItem('demain').checked?1440:0);fin=d+((min(h2)-min(h1)+1440)%1440);}
+      m[base+'debut']=d;m[base+'fin']=fin;
+    }
+    draft.set(f.dataset.draft,'');fermer();ecrire(m).then(()=>replacer(s.id));
+  }
+});
+render();
+</script>
+</body>
+</html>
